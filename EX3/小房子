@@ -1,0 +1,103 @@
+import java.awt.*;
+import javax.swing.*;
+
+public class MyHouse extends JFrame {
+
+    public MyHouse() {
+        setTitle("我的小房子");
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+
+        // 建立 500x400 的專屬畫布面板
+        JPanel canvas = new JPanel() {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+
+                // 1. 天空與草地：上半部天藍色、下半部綠色
+                g.setColor(new Color(155, 205, 235)); // 天藍色
+                g.fillRect(0, 0, 500, 310);
+                g.setColor(new Color(100, 175, 80));  // 草地綠
+                g.fillRect(0, 310, 500, 90);
+
+                // 2. 太陽：黃色正圓 + 暗金黃色光芒（for 迴圈搭配 Math.cos/sin）
+                g.setColor(Color.YELLOW);
+                int sunCenterX = 410;
+                int sunCenterY = 85;
+                int sunRadius = 35;
+                g.fillOval(sunCenterX - sunRadius, sunCenterY - sunRadius, sunRadius * 2, sunRadius * 2);
+
+                // 切換成較暗的金黃色畫 8 條光芒
+                g.setColor(new Color(230, 175, 0));
+                int rays = 8;
+                int innerR = 42; // 光芒起點距離圓心
+                int outerR = 58; // 光芒終點距離圓心
+                for (int i = 0; i < rays; i++) {
+                    double angle = i * (2 * Math.PI / rays);
+                    int x1 = sunCenterX + (int) (innerR * Math.cos(angle));
+                    int y1 = sunCenterY + (int) (innerR * Math.sin(angle));
+                    int x2 = sunCenterX + (int) (outerR * Math.cos(angle));
+                    int y2 = sunCenterY + (int) (outerR * Math.sin(angle));
+                    g.drawLine(x1, y1, x2, y2);
+                }
+
+                // 3. 雲朵：4 個互相重疊的白色 fillOval
+                g.setColor(Color.WHITE);
+                g.fillOval(60, 80, 70, 45);
+                g.fillOval(95, 65, 85, 55);
+                g.fillOval(145, 80, 75, 45);
+                g.fillOval(100, 90, 80, 40);
+
+                // 4. 房屋主體：米黃色填充 + 黑色外框
+                g.setColor(new Color(240, 220, 185));
+                g.fillRect(160, 210, 180, 130);
+                g.setColor(Color.BLACK);
+                g.drawRect(160, 210, 180, 130);
+
+                // 5. 屋頂：只能用 drawLine 畫出三角形（三條線段）
+                g.setColor(new Color(180, 70, 70)); // 紅褐色屋頂線條
+                g.drawLine(250, 130, 145, 210);     // 左斜邊
+                g.drawLine(250, 130, 355, 210);     // 右斜邊
+                g.drawLine(145, 210, 355, 210);     // 底邊
+
+                // 6. 門：圓角矩形 + 黃色小圓門把
+                g.setColor(new Color(120, 70, 35)); // 深棕色木門
+                g.fillRoundRect(230, 275, 40, 65, 10, 10);
+                g.setColor(Color.YELLOW);
+                g.fillOval(260, 305, 6, 6);
+
+                // 7. 窗戶：2 扇窗戶（白色填滿 + 黑框 + 十字窗框）
+                // 左窗
+                g.setColor(Color.WHITE);
+                g.fillRect(180, 235, 36, 36);
+                g.setColor(Color.BLACK);
+                g.drawRect(180, 235, 36, 36);
+                g.drawLine(198, 235, 198, 271); // 垂直窗框
+                g.drawLine(180, 253, 216, 253); // 水平窗框
+
+                // 右窗
+                g.setColor(Color.WHITE);
+                g.fillRect(284, 235, 36, 36);
+                g.setColor(Color.BLACK);
+                g.drawRect(284, 235, 36, 36);
+                g.drawLine(302, 235, 302, 271); // 垂直窗框
+                g.drawLine(284, 253, 320, 253); // 水平窗框
+
+                // 8. 畫面角落簽名（請記得改成你自己的學號與姓名）
+                g.setColor(Color.WHITE);
+                g.setFont(new Font("微軟正黑體", Font.BOLD, 14));
+                g.drawString("A1143318 陳宓璘", 15, 385);
+            }
+        };
+
+        // 設定畫布實際大小為 500x400，並讓視窗自動貼合畫布尺寸
+        canvas.setPreferredSize(new Dimension(500, 400));
+        add(canvas);
+        pack();
+        setLocationRelativeTo(null); // 視窗置中顯示
+        setVisible(true);
+    }
+
+    public static void main(String[] args) {
+        new MyHouse();
+    }
+}
