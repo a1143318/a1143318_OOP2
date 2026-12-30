@@ -1,0 +1,211 @@
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+public class HW7_1 {
+    private static final int PORT = 2525;
+    private static final int MAX_HP = 50;
+
+    // 所有在線玩家的輸出流（用來廣播聊天室與系統公告）
+    private static final Set<PrintWriter> clients = ConcurrentHashMap.newKeySet();
+
+    // 共同排行榜：玩家名稱 -> 戰績資料
+    private static final Map<String, PlayerRank> rankMap = new ConcurrentHashMap<>();
+
+    static class PlayerRank {
+        final String name;
+        int wins;
+        int chips;
+        int totalDamage;
+
+        PlayerRank(String name, int chips) {
+            this.name = name;
+            this.chips = chips;
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        ServerSocket svs = new ServerSocket(PORT);
+        System.out.println("HW7_1 RPG 骰子伺服器啟動於 Port " + PORT + "，等候玩家連線...");
+        while (true) {
+            Socket s = svs.accept();
+            System.out.println("新連線加入: " + s.getInetAddress());
+            new Thread(() -> serve(s)).start();
+        }
+    }
+
+    static void serve(Socket s) {
+        Random rnd = new Random();
+        String playerName = "匿名勇者";
+        int chips = 100;
+        int playerHp = MAX_HP;
+        int monsterHp = MAX_HP;
+        boolean shieldActive = false;
+
+        PrintWriter out = null;
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(s.getInputStream(), "UTF-8"))) {
+            out = new PrintWriter(new OutputStreamWriter(
+                    s.getOutputStream(), "UTF-8"), true);
+            clients.add(out);
+
+            String line;
+            while ((line = in.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty()) continue;
+
+                // 1. 登入設定暱稱: LOGIN 玩家名稱
+                if (line.startsWith("LOGIN ")) {
+                    playerName = line.substring(6).trim().replace(",", " ");
+                    if (playerName.isEmpty()) playerName = "勇者" + rnd.nextInt(100);
+                    rankMap.putIfAbsent(playerName, new PlayerRank(playerName, chips));
+                    broadcast("CHAT|[系統] 歡迎 " + playerName + " 加入 RPG 骰子競技場！");
+                    out.println("INFO|登入成功！起始籌碼 100，雙方 HP 50/50。");
+
+                // 2. 聊天室發言: CHAT 訊息內容
+                } else if (line.startsWith("CHAT ")) {
+                    String msg = line.substring(5).trim();
+                    if (!msg.isEmpty()) {
+                        broadcast("CHAT|[" + playerName + "] " + msg);
+                    }
+
+                // 3. 查詢排行榜: RANK
+                } else if (line.equals("RANK")) {
+                    out.println("RANK|" + buildRankingString());
+
+                // 4. 重新開始一局 RPG 戰鬥: RESTART
+                } else if (line.equals("RESTART")) {
+                    playerHp = MAX_HP;
+                    monsterHp = MAX_HP;
+                    shieldActive = false;
+                    if (chips <= 0) chips = 50; // 破產救濟金
+                    out.println("RESET|" + playerHp + "," + monsterHp + "," + chips);
+
+                // 5. 擲骰攻擊（含下注籌碼 + 兩顆骰子豹子 + RPG 事件）: ROLL 下注金額
+                } else if (line.startsWith("ROLL")) {
+                    if (playerHp <= 0 || monsterHp <= 0) {
+                        out.println("INFO|本局已結束，請點擊「再戰一局」。");
+                        continue;
+                    }
+
+                    // 解析並驗證下注金額（防作弊）
+                    int bet = 10;
+                    String[] parts = line.split("\\s+");
+                    if (parts.length >= 2) {
+                        try { bet = Integer.parseInt(parts[1]); } catch (NumberFormatException ignored) {}
+                    }
+                    if (bet < 1) bet = 1;
+                    if (bet > chips) bet = chips;
+
+                    // 擲兩顆骰子
+                    int d1 = rnd.nextInt(6) + 1;
+                    int d2 = rnd.nextInt(6) + 1;
+                    int sum = d1 + d2;
+                    boolean isBaozi = (d1 == d2); // 兩顆相同即為「豹子」！
+
+                    // 根據總和與豹子決定 RPG 事件與傷害
+                    String eventName;
+                    int dmgToMonster = 0;
+                    int healPlayer = 0;
+                    int selfDmg = 0;
+
+                    if (isBaozi) {
+                        eventName = "豹子・會心一擊！";
+                        dmgToMonster = sum * 2; // 豹子雙倍傷害
+                        healPlayer = 4;
+                        chips += bet * 2;       // 豹子贏雙倍籌碼
+                    } else if (sum >= 10) {
+                        eventName = "強力重擊";
+                        dmgToMonster = 12;
+                        chips += bet;
+                    } else if (sum >= 7) {
+                        eventName = "普通斬擊";
+                        dmgToMonster = 7;
+                        chips += (bet / 2);
+                    } else if (sum >= 5) {
+                        eventName = "舉盾防禦";
+                        dmgToMonster = 4;
+                        shieldActive = true;
+                    } else {
+                        eventName = "腳滑失誤";
+                        selfDmg = 4;
+                        chips -= bet;
+                    }
+
+                    // 結算玩家攻擊與補血
+                    monsterHp = Math.max(0, monsterHp - dmgToMonster);
+                    playerHp = Math.min(MAX_HP, playerHp + healPlayer);
+                    playerHp = Math.max(0, playerHp - selfDmg);
+
+                    // 怪物反擊（若怪物還活著）
+                    int monsterAtk = 0;
+                    if (monsterHp > 0 && playerHp > 0) {
+                        int rawAtk = rnd.nextInt(6) + 3; // 3~8 點傷害
+                        monsterAtk = shieldActive ? Math.max(1, rawAtk / 2) : rawAtk;
+                        shieldActive = false;
+                        playerHp = Math.max(0, playerHp - monsterAtk);
+                    }
+
+                    // 更新排行榜資料
+                    PlayerRank pr = rankMap.computeIfAbsent(playerName, k -> new PlayerRank(k, 100));
+                    pr.chips = Math.max(0, chips);
+                    pr.totalDamage += dmgToMonster;
+
+                    String status = "PLAYING";
+                    if (monsterHp <= 0) {
+                        status = "WIN";
+                        pr.wins++;
+                        broadcast("CHAT|[戰報] " + playerName + " 擊敗了史萊姆王！");
+                    } else if (playerHp <= 0) {
+                        status = "LOSE";
+                    }
+
+                    // 回傳協定格式:
+                    // RESULT|d1,d2,isBaozi,eventName,dmgToMonster,healPlayer,selfDmg,monsterAtk,playerHp,monsterHp,chips,status
+                    out.println(String.format("RESULT|%d,%d,%b,%s,%d,%d,%d,%d,%d,%d,%d,%s",
+                            d1, d2, isBaozi, eventName, dmgToMonster, healPlayer, selfDmg,
+                            monsterAtk, playerHp, monsterHp, chips, status));
+
+                } else if (line.equals("BYE")) {
+                    break;
+                }
+            }
+        } catch (IOException e) {
+            System.out.println("玩家連線中斷 (" + playerName + "): " + e.getMessage());
+        } finally {
+            if (out != null) clients.remove(out);
+            broadcast("CHAT|[系統] " + playerName + " 離開了遊戲。");
+            try { s.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    // 廣播訊息給所有在線玩家
+    private static void broadcast(String msg) {
+        for (PrintWriter pw : clients) {
+            pw.println(msg);
+        }
+    }
+
+    // 產生排行榜字串（依勝場 -> 總傷害 -> 籌碼排序，取前 5 名）
+    private static String buildRankingString() {
+        List<PlayerRank> list = new ArrayList<>(rankMap.values());
+        list.sort((a, b) -> {
+            if (b.wins != a.wins) return Integer.compare(b.wins, a.wins);
+            if (b.totalDamage != a.totalDamage) return Integer.compare(b.totalDamage, a.totalDamage);
+            return Integer.compare(b.chips, a.chips);
+        });
+        if (list.isEmpty()) return "目前尚無戰績";
+        StringBuilder sb = new StringBuilder();
+        int limit = Math.min(5, list.size());
+        for (int i = 0; i < limit; i++) {
+            PlayerRank p = list.get(i);
+            sb.append(i + 1).append(". ").append(p.name)
+              .append("｜").append(p.wins).append("勝")
+              .append("｜傷害").append(p.totalDamage)
+              .append("｜籌碼").append(p.chips);
+            if (i < limit - 1) sb.append(";;");
+        }
+        return sb.toString();
+    }
+}
