@@ -1,0 +1,295 @@
+import javax.swing.*;
+import java.awt.*;
+import java.io.*;
+import java.net.*;
+import java.util.Random;
+
+public class HW7_2 extends JFrame {
+    private static final String[] DICE_FACES = {"", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"};
+    private static final int MAX_HP = 50;
+
+    private Socket socket;
+    private PrintWriter out;
+    private BufferedReader in;
+    private final Random rnd = new Random();
+
+    // UI 元件
+    private JProgressBar playerHpBar, monsterHpBar;
+    private JLabel chipLabel, diceLabel, eventLabel;
+    private JTextField betField, chatInput;
+    private JTextArea logArea, chatArea;
+    private JButton rollBtn, restartBtn, rankBtn, sendBtn;
+    private javax.swing.Timer animTimer;
+
+    public HW7_2(String host, int port, String playerName) {
+        setTitle("HW7_2 RPG 骰子競技場 — 玩家：" + playerName);
+        setSize(760, 560);
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setLocationRelativeTo(null);
+        setLayout(new BorderLayout(8, 8));
+
+        // === 左側：戰鬥區 ===
+        JPanel leftPanel = new JPanel(new BorderLayout(6, 6));
+        leftPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 5));
+
+        // 頂部血條與籌碼
+        JPanel topStats = new JPanel(new GridLayout(3, 1, 4, 4));
+        chipLabel = new JLabel("目前籌碼：100 枚", JLabel.CENTER);
+        chipLabel.setFont(new Font("微軟正黑體", Font.BOLD, 16));
+        chipLabel.setForeground(new Color(180, 120, 0));
+
+        playerHpBar = createHpBar("玩家 HP", new Color(40, 167, 69));
+        monsterHpBar = createHpBar("史萊姆王 HP", new Color(220, 53, 69));
+        topStats.add(chipLabel);
+        topStats.add(playerHpBar);
+        topStats.add(monsterHpBar);
+        leftPanel.add(topStats, BorderLayout.NORTH);
+
+        // 中央骰子與事件顯示
+        JPanel centerBattle = new JPanel(new BorderLayout());
+        diceLabel = new JLabel("—  —", JLabel.CENTER);
+        diceLabel.setFont(new Font("Segoe UI Symbol", Font.PLAIN, 76));
+        diceLabel.setPreferredSize(new Dimension(260, 110));
+
+        eventLabel = new JLabel("下注並點擊「擲骰攻擊」開始戰鬥！", JLabel.CENTER);
+        eventLabel.setFont(new Font("微軟正黑體", Font.BOLD, 16));
+
+        logArea = new JTextArea(7, 28);
+        logArea.setEditable(false);
+        logArea.setFont(new Font("微軟正黑體", Font.PLAIN, 13));
+        logArea.setLineWrap(true);
+        JScrollPane logScroll = new JScrollPane(logArea);
+        logScroll.setBorder(BorderFactory.createTitledBorder("戰鬥紀錄"));
+
+        centerBattle.add(diceLabel, BorderLayout.NORTH);
+        centerBattle.add(eventLabel, BorderLayout.CENTER);
+        centerBattle.add(logScroll, BorderLayout.SOUTH);
+        leftPanel.add(centerBattle, BorderLayout.CENTER);
+
+        // 底部操作列
+        JPanel bottomBar = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 6));
+        bottomBar.add(new JLabel("下注:"));
+        betField = new JTextField("10", 4);
+        rollBtn = new JButton("擲骰攻擊");
+        restartBtn = new JButton("再戰一局");
+        rankBtn = new JButton("排行榜");
+
+        bottomBar.add(betField);
+        bottomBar.add(rollBtn);
+        bottomBar.add(restartBtn);
+        bottomBar.add(rankBtn);
+        leftPanel.add(bottomBar, BorderLayout.SOUTH);
+
+        // === 右側：多人聊天室 ===
+        JPanel rightPanel = new JPanel(new BorderLayout(5, 5));
+        rightPanel.setPreferredSize(new Dimension(250, 0));
+        rightPanel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createEmptyBorder(10, 0, 10, 10),
+                BorderFactory.createTitledBorder("多人聊天室 / 系統廣播")));
+
+        chatArea = new JTextArea();
+        chatArea.setEditable(false);
+        chatArea.setFont(new Font("微軟正黑體", Font.PLAIN, 13));
+        chatArea.setLineWrap(true);
+        rightPanel.add(new JScrollPane(chatArea), BorderLayout.CENTER);
+
+        JPanel chatInputPanel = new JPanel(new BorderLayout(4, 0));
+        chatInput = new JTextField();
+        sendBtn = new JButton("傳送");
+        chatInputPanel.add(chatInput, BorderLayout.CENTER);
+        chatInputPanel.add(sendBtn, BorderLayout.EAST);
+        rightPanel.add(chatInputPanel, BorderLayout.SOUTH);
+
+        add(leftPanel, BorderLayout.CENTER);
+        add(rightPanel, BorderLayout.EAST);
+
+        // 綁定按鈕事件
+        rollBtn.addActionListener(e -> sendRoll());
+        restartBtn.addActionListener(e -> out.println("RESTART"));
+        rankBtn.addActionListener(e -> out.println("RANK"));
+        sendBtn.addActionListener(e -> sendChat());
+        chatInput.addActionListener(e -> sendChat());
+
+        setVisible(true);
+        connectServer(host, port, playerName);
+    }
+
+    private JProgressBar createHpBar(String title, Color color) {
+        JProgressBar bar = new JProgressBar(0, MAX_HP);
+        bar.setValue(MAX_HP);
+        bar.setStringPainted(true);
+        bar.setForeground(color);
+        bar.setString(title + ": " + MAX_HP + " / " + MAX_HP);
+        bar.setFont(new Font("微軟正黑體", Font.BOLD, 12));
+        return bar;
+    }
+
+    private void connectServer(String host, int port, String playerName) {
+        try {
+            socket = new Socket(host, port);
+            out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), "UTF-8"), true);
+            in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"));
+
+            // 背景執行緒持續監聽伺服器訊息
+            new Thread(this::listenLoop).start();
+            out.println("LOGIN " + playerName);
+        } catch (IOException e) {
+            JOptionPane.showMessageDialog(this, "無法連線到伺服器：" + e.getMessage(),
+                    "連線錯誤", JOptionPane.ERROR_MESSAGE);
+            System.exit(1);
+        }
+    }
+
+    private void listenLoop() {
+        try {
+            String line;
+            while ((line = in.readLine()) != null) {
+                final String msg = line;
+                SwingUtilities.invokeLater(() -> handleServerMessage(msg));
+            }
+        } catch (IOException e) {
+            SwingUtilities.invokeLater(() -> chatArea.append("[系統] 與伺服器連線已中斷。\n"));
+        }
+    }
+
+    private void handleServerMessage(String msg) {
+        int sep = msg.indexOf('|');
+        if (sep == -1) return;
+        String type = msg.substring(0, sep);
+        String payload = msg.substring(sep + 1);
+
+        switch (type) {
+            case "CHAT":
+                chatArea.append(payload + "\n");
+                chatArea.setCaretPosition(chatArea.getDocument().getLength());
+                break;
+
+            case "INFO":
+                appendLog(payload);
+                break;
+
+            case "RANK":
+                String formatted = payload.replace(";;", "\n");
+                JOptionPane.showMessageDialog(this, formatted, "伺服器 TOP 5 排行榜",
+                        JOptionPane.INFORMATION_MESSAGE);
+                break;
+
+            case "RESET":
+                String[] r = payload.split(",");
+                updateBars(Integer.parseInt(r[0]), Integer.parseInt(r[1]));
+                chipLabel.setText("目前籌碼：" + r[2] + " 枚");
+                diceLabel.setText("—  —");
+                diceLabel.setForeground(Color.BLACK);
+                eventLabel.setText("新的一局開始！");
+                eventLabel.setForeground(Color.BLACK);
+                logArea.setText("");
+                rollBtn.setEnabled(true);
+                appendLog("已重新開始戰鬥，祝你好運！");
+                break;
+
+            case "RESULT":
+                playResultWithAnimation(payload.split(","));
+                break;
+        }
+    }
+
+    private void playResultWithAnimation(String[] p) {
+        int d1 = Integer.parseInt(p[0]);
+        int d2 = Integer.parseInt(p[1]);
+        boolean isBaozi = Boolean.parseBoolean(p[2]);
+        String eventName = p[3];
+        int dmg = Integer.parseInt(p[4]);
+        int heal = Integer.parseInt(p[5]);
+        int selfDmg = Integer.parseInt(p[6]);
+        int mAtk = Integer.parseInt(p[7]);
+        int pHp = Integer.parseInt(p[8]);
+        int mHp = Integer.parseInt(p[9]);
+        int chips = Integer.parseInt(p[10]);
+        String status = p[11];
+
+        rollBtn.setEnabled(false);
+        eventLabel.setText("骰子滾動中...");
+        eventLabel.setForeground(Color.DARK_GRAY);
+
+        final int[] ticks = {0};
+        if (animTimer != null && animTimer.isRunning()) animTimer.stop();
+        animTimer = new javax.swing.Timer(50, e -> {
+            ticks[0]++;
+            if (ticks[0] < 8) {
+                diceLabel.setForeground(Color.DARK_GRAY);
+                diceLabel.setText(DICE_FACES[rnd.nextInt(6) + 1] + "  " + DICE_FACES[rnd.nextInt(6) + 1]);
+            } else {
+                animTimer.stop();
+                diceLabel.setText(DICE_FACES[d1] + "  " + DICE_FACES[d2]);
+                if (isBaozi) {
+                    diceLabel.setForeground(new Color(0, 150, 0));
+                    eventLabel.setForeground(new Color(0, 150, 0));
+                    eventLabel.setText("★ " + eventName + "（點數 " + (d1 + d2) + "）");
+                } else if (selfDmg > 0) {
+                    diceLabel.setForeground(Color.RED);
+                    eventLabel.setForeground(Color.RED);
+                    eventLabel.setText(eventName + "（點數 " + (d1 + d2) + "）");
+                } else {
+                    diceLabel.setForeground(Color.BLACK);
+                    eventLabel.setForeground(Color.BLACK);
+                    eventLabel.setText(eventName + "（點數 " + (d1 + d2) + "）");
+                }
+
+                // 寫入戰鬥紀錄
+                StringBuilder sb = new StringBuilder();
+                sb.append("擲出 ").append(d1).append("、").append(d2).append(" → ").append(eventName);
+                if (dmg > 0) sb.append("，造成 ").append(dmg).append(" 傷害");
+                if (heal > 0) sb.append("，回復 ").append(heal).append(" HP");
+                if (selfDmg > 0) sb.append("，自損 ").append(selfDmg).append(" HP");
+                if (mAtk > 0) sb.append("｜怪物反擊 -").append(mAtk).append(" HP");
+                appendLog(sb.toString());
+
+                updateBars(pHp, mHp);
+                chipLabel.setText("目前籌碼：" + chips + " 枚");
+
+                if (status.equals("WIN")) {
+                    JOptionPane.showMessageDialog(this, "恭喜擊敗史萊姆王！", "勝利", JOptionPane.INFORMATION_MESSAGE);
+                } else if (status.equals("LOSE")) {
+                    JOptionPane.showMessageDialog(this, "勇者倒下了，點擊「再戰一局」重來！", "戰敗", JOptionPane.WARNING_MESSAGE);
+                } else {
+                    rollBtn.setEnabled(true);
+                }
+            }
+        });
+        animTimer.start();
+    }
+
+    private void updateBars(int pHp, int mHp) {
+        playerHpBar.setValue(pHp);
+        playerHpBar.setString("玩家 HP: " + pHp + " / " + MAX_HP);
+        monsterHpBar.setValue(mHp);
+        monsterHpBar.setString("史萊姆王 HP: " + mHp + " / " + MAX_HP);
+    }
+
+    private void sendRoll() {
+        String bet = betField.getText().trim();
+        if (bet.isEmpty()) bet = "10";
+        out.println("ROLL " + bet);
+    }
+
+    private void sendChat() {
+        String msg = chatInput.getText().trim();
+        if (!msg.isEmpty()) {
+            out.println("CHAT " + msg);
+            chatInput.setText("");
+        }
+    }
+
+    private void appendLog(String text) {
+        logArea.append(text + "\n");
+        logArea.setCaretPosition(logArea.getDocument().getLength());
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            String name = JOptionPane.showInputDialog(null, "請輸入你的勇者暱稱：", "登入 RPG 骰子競技場", JOptionPane.QUESTION_MESSAGE);
+            if (name == null || name.trim().isEmpty()) name = "勇者" + (new Random().nextInt(900) + 100);
+            new HW7_2("localhost", 2525, name.trim());
+        });
+    }
+}
